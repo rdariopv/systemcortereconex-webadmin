@@ -1,0 +1,148 @@
+@page "/monitoreo-vivo"
+@attribute [Authorize(Roles = "Admin,Supervisor")]
+@implements IAsyncDisposable
+@using Microsoft.AspNetCore.SignalR.Client
+@inject AdminApiClient Api
+@inject JwtAuthStateProvider AuthProvider
+@inject HttpClient Http
+@inject IConfiguration Configuration
+@inject IJSRuntime JS
+
+<PageTitle>Monitoreo GPS en Vivo</PageTitle>
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <div>
+        <h3 class="mb-0">Monitoreo GPS de Cuadrillas en Vivo</h3>
+        <span class="badge @(_conectadoSignalR ? "bg-success" : "bg-warning text-dark")">
+            @(_conectadoSignalR ? "SignalR Conectado (Tiempo Real)" : "Reconectando SignalR...")
+        </span>
+    </div>
+    <button class="btn btn-outline-primary btn-sm" @onclick="CargarPosicionesAsync">Refrescar Posiciones</button>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <div class="alert alert-danger py-2">@_error</div>
+}
+
+<div class="row g-3">
+    <div class="col-lg-8">
+        <div class="card shadow-sm">
+            <div class="card-body p-2">
+                <div id="@MapContainerId" style="height: 580px; width: 100%; border-radius: 6px;"></div>
+            </div>
+        </div>
+    </div>
+    <div class="col-lg-4">
+        <div class="card shadow-sm">
+            <div class="card-header fw-semibold">Operarios Reportando (@_operarios.Count)</div>
+            <div class="list-group list-group-flush" style="max-height: 540px; overflow-y: auto;">
+                @if (_operarios.Count == 0)
+                {
+                    <div class="p-3 text-muted small">Aún no hay reportes GPS registrados en campo.</div>
+                }
+                @foreach (var op in _operarios)
+                {
+                    <div class="list-group-item">
+                        <div class="d-flex justify-content-between">
+                            <strong>@op.NombreCompleto</strong>
+                            <small class="text-muted">@op.UltimoReporteUtc.ToLocalTime().ToString("HH:mm:ss")</small>
+                        </div>
+                        <div class="small text-muted">
+                            Roles: @string.Join(", ", op.Roles) |
+                            GPS: @op.Latitud.ToString("F5"), @op.Longitud.ToString("F5") |
+                            Batería: @(op.BateriaPorcentaje?.ToString() ?? "N/D")%
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    private const string MapContainerId = "osmTrackingMap";
+    private readonly List<OperarioUbicacionEnVivoDto> _operarios = [];
+    private HubConnection? _hubConnection;
+    private bool _conectadoSignalR;
+    private string? _error;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await JS.InvokeVoidAsync("scrMaps.initTrackingMap", MapContainerId, -17.7833, -63.1821, 6);
+            await CargarPosicionesAsync();
+            await ConectarSignalRAsync();
+            StateHasChanged();
+        }
+    }
+
+    private async Task CargarPosicionesAsync()
+    {
+        _error = null;
+        try
+        {
+            var items = await Api.ObtenerOperariosActivosTrackingAsync();
+            _operarios.Clear();
+            _operarios.AddRange(items);
+            await JS.InvokeVoidAsync("scrMaps.upsertTrackingOperarios", MapContainerId, _operarios);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task ConectarSignalRAsync()
+    {
+        try
+        {
+            var apiBase = Http.BaseAddress ?? new Uri(Configuration["ApiBaseUrl"] ?? "http://localhost:8081/");
+            var hubUrl = new Uri(apiBase, "hubs/monitoreo");
+
+            _hubConnection = new HubConnectionBuilder()
+                .WithUrl(hubUrl, options =>
+                {
+                    options.AccessTokenProvider = async () => await AuthProvider.GetTokenAsync();
+                })
+                .WithAutomaticReconnect()
+                .Build();
+
+            _hubConnection.On<OperarioUbicacionEnVivoDto>("UbicacionActualizada", async payload =>
+            {
+                var idx = _operarios.FindIndex(x => x.PersonaId == payload.PersonaId);
+                if (idx >= 0) _operarios[idx] = payload;
+                else _operarios.Insert(0, payload);
+
+                await JS.InvokeVoidAsync("scrMaps.upsertTrackingOperarios", MapContainerId, new[] { payload });
+                await InvokeAsync(StateHasChanged);
+            });
+
+            await _hubConnection.StartAsync();
+            _conectadoSignalR = true;
+        }
+        catch (Exception ex)
+        {
+            _conectadoSignalR = false;
+            _error = $"SignalR no disponible: {ex.Message}";
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_hubConnection is not null)
+        {
+            await _hubConnection.DisposeAsync();
+        }
+
+        try
+        {
+            await JS.InvokeVoidAsync("scrMaps.disposeMap", MapContainerId);
+        }
+        catch
+        {
+            // Ignorar
+        }
+    }
+}

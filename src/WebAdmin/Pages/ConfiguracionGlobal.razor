@@ -1,0 +1,100 @@
+@page "/configuracion"
+@attribute [Authorize(Roles = "Admin,Supervisor")]
+@inject AdminApiClient Api
+
+<PageTitle>Parámetros Globales de Operación</PageTitle>
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h3 class="mb-0">Parámetros Globales de Operación</h3>
+    <button class="btn btn-primary" @onclick="GuardarTodoAsync" disabled="@_guardando">
+        @(_guardando ? "Guardando..." : "Guardar Parámetros")
+    </button>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_mensaje))
+{
+    <div class="alert alert-success py-2">@_mensaje</div>
+}
+
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <div class="alert alert-danger py-2">@_error</div>
+}
+
+<div class="card shadow-sm">
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th>Clave</th>
+                    <th>Tipo</th>
+                    <th>Valor</th>
+                    <th>Descripción</th>
+                    <th>Última Actualización</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var item in _parametros)
+                {
+                    <tr>
+                        <td><code>@item.Clave</code></td>
+                        <td><span class="badge bg-secondary">@item.TipoDato</span></td>
+                        <td style="min-width: 240px;">
+                            <input class="form-control form-control-sm"
+                                   value="@_valoresEditados[item.Clave]"
+                                   @onchange="(e) => _valoresEditados[item.Clave] = e.Value?.ToString() ?? string.Empty" />
+                        </td>
+                        <td class="text-muted small">@item.Descripcion</td>
+                        <td class="text-muted small">@item.FechaActualizacion.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@code {
+    private IReadOnlyList<ParametroOperacionDto> _parametros = [];
+    private Dictionary<string, string> _valoresEditados = new();
+    private string? _mensaje;
+    private string? _error;
+    private bool _guardando;
+
+    protected override async Task OnInitializedAsync() => await CargarAsync();
+
+    private async Task CargarAsync()
+    {
+        _error = null;
+        try
+        {
+            _parametros = await Api.ListarParametrosAsync();
+            _valoresEditados = _parametros.ToDictionary(p => p.Clave, p => p.Valor);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task GuardarTodoAsync()
+    {
+        _guardando = true;
+        _mensaje = null;
+        _error = null;
+        try
+        {
+            var updates = _valoresEditados.Select(kv => new ParametroUpdateItem(kv.Key, kv.Value)).ToList();
+            await Api.ActualizarParametrosAsync(updates);
+            _mensaje = "Parámetros globales actualizados en SQL Server.";
+            await CargarAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _guardando = false;
+        }
+    }
+}

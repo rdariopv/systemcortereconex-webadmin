@@ -1,0 +1,601 @@
+@page "/simulacion-vivo"
+@attribute [Authorize(Roles = "Admin,Supervisor")]
+@implements IAsyncDisposable
+@using Microsoft.AspNetCore.SignalR.Client
+@inject AdminApiClient Api
+@inject JwtAuthStateProvider AuthProvider
+@inject HttpClient Http
+@inject IConfiguration Configuration
+@inject IJSRuntime JS
+
+<PageTitle>Simulación en Vivo (10+10 Itinero + SVG Tiempo Real)</PageTitle>
+
+<div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+    <div>
+        <h3 class="mb-0">Simulación en Vivo (Modo Demo / Pruebas de Campo)</h3>
+        <div class="d-flex gap-2 mt-1 flex-wrap">
+            <span class="badge @(_conectadoSignalR ? "bg-success" : "bg-warning text-dark")">
+                @(_conectadoSignalR ? "SignalR Tiempo Real Activo" : "SignalR Desconectado")
+            </span>
+            @if (_entorno is not null)
+            {
+                <span class="badge bg-danger">Cortador: @_cortes.Count(c => c.Estado is EstadoOrden.Asignada or EstadoOrden.Pendiente or EstadoOrden.EnRuta) pendientes</span>
+                <span class="badge bg-primary">Reconectador: @_reconexiones.Count órdenes</span>
+            }
+            @if (_simulacionActiva)
+            {
+                <span class="badge bg-warning text-dark">Desplazamiento GPS cada 2s ACTIVO (Paso @_pasoActual)</span>
+            }
+        </div>
+    </div>
+    <div class="d-flex gap-2">
+        <button class="btn btn-outline-danger btn-sm" @onclick="LimpiarTodoAsync" disabled="@_ocupado">Limpiar Datos de Prueba</button>
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_mensaje))
+{
+    <div class="alert alert-success py-2">@_mensaje</div>
+}
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <div class="alert alert-danger py-2">@_error</div>
+}
+
+<div class="row g-3">
+    <div class="col-lg-8">
+        <div class="card shadow-sm mb-3">
+            <div class="card-header fw-semibold d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <span>Mapa en Vivo (Muñequitos SVG: Rojo = Cortador • Azul = Reconectador)</span>
+                <div class="d-flex gap-2">
+                    <button class="btn @(_simulacionActiva ? "btn-warning" : "btn-success") btn-sm"
+                            @onclick="ToggleSimulacion"
+                            disabled="@(_entorno is null)">
+                        @(_simulacionActiva ? "Pausar Simulación (2s)" : "Iniciar Simulación (cada 2s)")
+                    </button>
+                    <button class="btn btn-primary btn-sm"
+                            @onclick="TransicionarCorteAsync"
+                            disabled="@(_ocupado || _cortes.All(c => c.Estado == EstadoOrden.Ejecutada))">
+                        Cortar Punto + Validar Pago QR → #11 Reconectador
+                    </button>
+                </div>
+            </div>
+            <div class="card-body p-2">
+                <div id="@MapContainerId" style="height: 520px; width: 100%; border-radius: 6px;"></div>
+            </div>
+        </div>
+
+        <div class="card shadow-sm">
+            <div class="card-header fw-semibold">Bitácora de Eventos en Tiempo Real</div>
+            <div class="list-group list-group-flush" style="max-height: 190px; overflow-y: auto;">
+                @if (_eventos.Count == 0)
+                {
+                    <div class="p-3 text-muted small">Carga el GPS del celular o navegador y genera el entorno 10+10 sobre calles reales.</div>
+                }
+                @foreach (var ev in _eventos)
+                {
+                    <div class="list-group-item py-1 small">@ev</div>
+                }
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-4">
+        <div class="card shadow-sm mb-3">
+            <div class="card-header fw-semibold">1. Centro GPS y Entorno 10+10 (500m – 1.5km)</div>
+            <div class="card-body">
+                <div class="row g-2 mb-2">
+                    <div class="col-6">
+                        <label class="form-label small mb-1">Latitud Celular</label>
+                        <input type="number" step="0.000001" class="form-control form-control-sm" @bind="_latBase" />
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label small mb-1">Longitud Celular</label>
+                        <input type="number" step="0.000001" class="form-control form-control-sm" @bind="_lonBase" />
+                    </div>
+                </div>
+                <div class="d-grid gap-2">
+                    <div class="d-flex gap-2">
+                        <button class="btn btn-outline-primary btn-sm flex-fill" @onclick="CargarGpsCelularAsync" disabled="@_ocupado">
+                            Traer GPS Celular
+                        </button>
+                        <button class="btn btn-outline-secondary btn-sm flex-fill" @onclick="UsarGpsNavegadorAsync" disabled="@_ocupado">
+                            GPS Navegador
+                        </button>
+                    </div>
+                    <button class="btn btn-dark btn-sm fw-semibold" @onclick="GenerarEntorno10x10Async" disabled="@_ocupado">
+                        @(_ocupado ? "Procesando Itinero..." : "Generar Entorno 10+10 (Snap Itinero)")
+                    </button>
+                </div>
+                <small class="text-muted d-block mt-2">
+                    Genera <strong>10 cortes (rojos)</strong> y <strong>10 reconexiones (azules)</strong> en un radio de 500 m a 1.5 km usando <code>bolivia.routerdb</code>.
+                </small>
+            </div>
+        </div>
+
+        <div class="card shadow-sm mb-3">
+            <div class="card-header fw-semibold">2. Ruta Operario Cortador (@_cortes.Count pts)</div>
+            <div class="list-group list-group-flush" style="max-height: 185px; overflow-y: auto;">
+                @if (_cortes.Count == 0)
+                {
+                    <div class="p-3 text-muted small">Sin puntos generados.</div>
+                }
+                @foreach (var c in _cortes)
+                {
+                    <div class="list-group-item py-1 d-flex justify-content-between align-items-center small">
+                        <div>
+                            <span class="badge @(c.Estado == EstadoOrden.Ejecutada ? "bg-success" : "bg-danger") me-1">#@(c.OrdenRutaSecuencia ?? 0)</span>
+                            <strong>Socio @c.CodigoSocio</strong> • @c.Estado
+                        </div>
+                        @if (c.Estado != EstadoOrden.Ejecutada && c.Estado != EstadoOrden.CanceladoPorPago)
+                        {
+                            <button class="btn btn-outline-primary btn-sm py-0" @onclick="() => TransicionarCorteEspecificoAsync(c.OrdenId)" disabled="@_ocupado">
+                                Cortar+Pago→#11
+                            </button>
+                        }
+                    </div>
+                }
+            </div>
+        </div>
+
+        <div class="card shadow-sm">
+            <div class="card-header fw-semibold">3. Ruta Operario Reconectador (@_reconexiones.Count pts)</div>
+            <div class="list-group list-group-flush" style="max-height: 185px; overflow-y: auto;">
+                @if (_reconexiones.Count == 0)
+                {
+                    <div class="p-3 text-muted small">Sin puntos generados.</div>
+                }
+                @foreach (var r in _reconexiones)
+                {
+                    <div class="list-group-item py-1 small">
+                        <span class="badge bg-primary me-1">#@(r.OrdenRutaSecuencia ?? 0)</span>
+                        <strong>@r.ClienteNombre</strong> (Socio @r.CodigoSocio)
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    private const string MapContainerId = "osmSimulacionMap";
+
+    private double _latBase = -17.783327;
+    private double _lonBase = -63.182140;
+
+    private GenerarEntornoSimulacionResponse? _entorno;
+    private List<OrdenMovilDto> _cortes = [];
+    private List<OrdenMovilDto> _reconexiones = [];
+    private List<double[]> _rutaCortador = [];
+    private List<double[]> _rutaReconectador = [];
+    private readonly List<string> _eventos = [];
+
+    private int _pasoActual;
+    private int _segCortador;
+    private int _segReconectador;
+    private double _offsetSegCortadorMetros;
+    private double _offsetSegReconectadorMetros;
+    private double[]? _posCortadorActual;
+    private double[]? _posReconectadorActual;
+    private bool _ocupado;
+    private bool _simulacionActiva;
+    private bool _conectadoSignalR;
+    private string? _mensaje;
+    private string? _error;
+
+    private HubConnection? _hubConnection;
+    private CancellationTokenSource? _loopCts;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await JS.InvokeVoidAsync("scrMaps.initTrackingMap", MapContainerId, _latBase, _lonBase, 14);
+            await CargarGpsCelularSilenciosoAsync();
+            await ConectarSignalRAsync();
+            StateHasChanged();
+        }
+    }
+
+    private async Task CargarGpsCelularSilenciosoAsync()
+    {
+        try
+        {
+            var ult = await Api.ObtenerUltimoGpsMovilAsync();
+            if (ult is not null)
+            {
+                _latBase = ult.Latitud;
+                _lonBase = ult.Longitud;
+                RegistrarEvento($"[GPS MÓVIL] Precargado desde {ult.NombreCompleto}: ({_latBase:F5}, {_lonBase:F5}).");
+            }
+        }
+        catch { }
+    }
+
+    private async Task CargarGpsCelularAsync()
+    {
+        _error = null;
+        var ult = await Api.ObtenerUltimoGpsMovilAsync();
+        if (ult is null)
+        {
+            _error = "No se encontró reporte GPS previo del celular; puedes usar GPS Navegador o editar manualmente.";
+            return;
+        }
+        _latBase = ult.Latitud;
+        _lonBase = ult.Longitud;
+        _mensaje = $"GPS del teléfono ({ult.NombreCompleto}) cargado: {_latBase:F6}, {_lonBase:F6}.";
+        RegistrarEvento($"[GPS MÓVIL] {_mensaje}");
+        await JS.InvokeVoidAsync("scrMaps.focusCentroGps", MapContainerId, _latBase, _lonBase, $"GPS Celular ({ult.NombreCompleto})");
+    }
+
+    private async Task UsarGpsNavegadorAsync()
+    {
+        _error = null;
+        try
+        {
+            var pos = await JS.InvokeAsync<BrowserCoord>("scrMaps.getBrowserLocation");
+            _latBase = Math.Round(pos.Lat, 6);
+            _lonBase = Math.Round(pos.Lon, 6);
+            _mensaje = $"GPS del navegador cargado: {_latBase:F6}, {_lonBase:F6}.";
+            RegistrarEvento($"[GPS WEB] {_mensaje}");
+            await JS.InvokeVoidAsync("scrMaps.focusCentroGps", MapContainerId, _latBase, _lonBase, "GPS Actual del Navegador");
+        }
+        catch (Exception ex)
+        {
+            _error = $"No se pudo obtener GPS del navegador: {ex.Message}";
+        }
+    }
+
+    private async Task GenerarEntorno10x10Async()
+    {
+        _simulacionActiva = false;
+        _loopCts?.Cancel();
+        _ocupado = true;
+        _error = null;
+        _mensaje = null;
+        try
+        {
+            var res = await Api.GenerarEntornoSimulacionAsync(new GenerarEntornoSimulacionRequest(_latBase, _lonBase));
+            if (res is null) return;
+
+            await AplicarEntorno(res);
+            _pasoActual = 0;
+            _mensaje = $"Entorno 10+10 generado sobre calles reales Itinero alrededor de ({_latBase:F5}, {_lonBase:F5}).";
+            RegistrarEvento($"[ENTORNO] 10 Cortes + 10 Reconexiones sobre calles listos.");
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _ocupado = false;
+        }
+    }
+
+    private async Task AplicarEntorno(GenerarEntornoSimulacionResponse res)
+    {
+        _entorno = res;
+        _cortes = res.Cortador.Ordenes.ToList();
+        _reconexiones = res.Reconectador.Ordenes.ToList();
+        _rutaCortador = res.Cortador.RutaGeometria.ToList();
+        _rutaReconectador = res.Reconectador.RutaGeometria.ToList();
+        _segCortador = 0;
+        _segReconectador = 0;
+        _offsetSegCortadorMetros = 0;
+        _offsetSegReconectadorMetros = 0;
+        _posCortadorActual = _rutaCortador.Count > 0
+            ? _rutaCortador[0]
+            : (res.Cortador.InicioLat is double cLat && res.Cortador.InicioLon is double cLon ? new[] { cLat, cLon } : null);
+        _posReconectadorActual = _rutaReconectador.Count > 0
+            ? _rutaReconectador[0]
+            : (res.Reconectador.InicioLat is double rLat && res.Reconectador.InicioLon is double rLon ? new[] { rLat, rLon } : null);
+        await RedibujarMapaAsync(mantenerVista: false);
+    }
+
+    private Task TransicionarCorteAsync() => TransicionarCorteEspecificoAsync(null);
+
+    private async Task TransicionarCorteEspecificoAsync(long? ordenCorteId)
+    {
+        _ocupado = true;
+        _error = null;
+        try
+        {
+            var res = await Api.TransicionarCorteAReconexionAsync(new TransicionarCorteRequest(
+                ordenCorteId,
+                _entorno?.Reconectador.PersonaId,
+                _latBase,
+                _lonBase,
+                _posReconectadorActual?[0],
+                _posReconectadorActual?[1]));
+            if (res is null) return;
+
+            await AplicarTransicionAsync(res);
+            _mensaje = $"Orden #{res.OrdenCorteId} cortada -> Pago QR validado -> Reconexión #{res.NuevaReconexion.OrdenRutaSecuencia} agregada al Reconectador.";
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _ocupado = false;
+        }
+    }
+
+    private async Task AplicarTransicionAsync(TransicionarCorteResponse res)
+    {
+        var idx = _cortes.FindIndex(c => c.OrdenId == res.OrdenCorteId);
+        if (idx >= 0)
+        {
+            _cortes[idx] = _cortes[idx] with { Estado = EstadoOrden.Ejecutada };
+        }
+        _reconexiones = res.RutaActualizadaReconectador.ToList();
+        _rutaReconectador = res.RutaGeometriaReconectador.ToList();
+        _segReconectador = 0;
+        _offsetSegReconectadorMetros = 0;
+        if (_rutaReconectador.Count > 0)
+        {
+            _posReconectadorActual = _rutaReconectador[0];
+        }
+        RegistrarEvento($"[TRANSICIÓN #11] Corte #{res.OrdenCorteId} pasó a Reconexión Socio {res.NuevaReconexion.CodigoSocio}.");
+        await RedibujarMapaAsync(mantenerVista: true);
+    }
+
+    private void ToggleSimulacion()
+    {
+        if (_simulacionActiva)
+        {
+            _simulacionActiva = false;
+            _loopCts?.Cancel();
+            return;
+        }
+
+        if (_entorno is null) return;
+
+        _simulacionActiva = true;
+        _loopCts = new CancellationTokenSource();
+        var token = _loopCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (!token.IsCancellationRequested)
+                {
+                    await InvokeAsync(EjecutarPaso2SegundosAsync);
+                    await Task.Delay(2000, token);
+                }
+            }
+            catch (OperationCanceledException) { }
+        }, token);
+    }
+
+    private async Task EjecutarPaso2SegundosAsync()
+    {
+        if (_entorno is null) return;
+
+        var posiciones = new List<SimularGpsDemoRequest>(2);
+        if (_rutaCortador.Count > 0)
+        {
+            var ptC = AvanzarSobrePolilinea(_rutaCortador, ref _segCortador, ref _offsetSegCortadorMetros, pasoMetros: 35.0);
+            _posCortadorActual = ptC;
+            posiciones.Add(new SimularGpsDemoRequest(_entorno.Cortador.PersonaId, ptC[0], ptC[1], 24m, 4m, 91));
+        }
+        if (_rutaReconectador.Count > 0)
+        {
+            var ptR = AvanzarSobrePolilinea(_rutaReconectador, ref _segReconectador, ref _offsetSegReconectadorMetros, pasoMetros: 42.0);
+            _posReconectadorActual = ptR;
+            posiciones.Add(new SimularGpsDemoRequest(_entorno.Reconectador.PersonaId, ptR[0], ptR[1], 32m, 4m, 88));
+        }
+
+        _pasoActual++;
+        if (posiciones.Count > 0)
+        {
+            try
+            {
+                await Api.TickGpsSimulacionAsync(new TickSimulacionGpsRequest(posiciones));
+            }
+            catch (Exception ex)
+            {
+                _error = ex.Message;
+            }
+        }
+    }
+
+    private static double[] AvanzarSobrePolilinea(
+        List<double[]> ruta,
+        ref int indiceSegmento,
+        ref double distanciaAcumEnSegmento,
+        double pasoMetros)
+    {
+        if (ruta.Count == 1)
+        {
+            return ruta[0];
+        }
+
+        if (indiceSegmento >= ruta.Count - 1)
+        {
+            indiceSegmento = 0;
+            distanciaAcumEnSegmento = 0;
+        }
+
+        var restante = pasoMetros;
+        while (restante > 0 && ruta.Count >= 2)
+        {
+            var p1 = ruta[indiceSegmento];
+            var p2 = ruta[indiceSegmento + 1];
+            var lenSeg = Math.Max(0.5, DistanciaMetros(p1[0], p1[1], p2[0], p2[1]));
+            var disponible = lenSeg - distanciaAcumEnSegmento;
+
+            if (restante < disponible)
+            {
+                distanciaAcumEnSegmento += restante;
+                var frac = distanciaAcumEnSegmento / lenSeg;
+                return new[]
+                {
+                    p1[0] + (p2[0] - p1[0]) * frac,
+                    p1[1] + (p2[1] - p1[1]) * frac
+                };
+            }
+
+            restante -= disponible;
+            distanciaAcumEnSegmento = 0;
+            indiceSegmento++;
+            if (indiceSegmento >= ruta.Count - 1)
+            {
+                indiceSegmento = 0;
+            }
+        }
+
+        return ruta[indiceSegmento];
+    }
+
+    private static double DistanciaMetros(double lat1, double lon1, double lat2, double lon2)
+    {
+        const double R = 6_371_000.0;
+        var dLat = (lat2 - lat1) * Math.PI / 180.0;
+        var dLon = (lon2 - lon1) * Math.PI / 180.0;
+        var a = Math.Sin(dLat / 2) * Math.Sin(dLat / 2)
+              + Math.Cos(lat1 * Math.PI / 180.0) * Math.Cos(lat2 * Math.PI / 180.0)
+              * Math.Sin(dLon / 2) * Math.Sin(dLon / 2);
+        return R * 2 * Math.Atan2(Math.Sqrt(a), Math.Sqrt(1 - a));
+    }
+
+    private async Task LimpiarTodoAsync()
+    {
+        _simulacionActiva = false;
+        _loopCts?.Cancel();
+        _ocupado = true;
+        _error = null;
+        try
+        {
+            var res = await Api.LimpiarSimulacionAsync();
+            _entorno = null;
+            _cortes = [];
+            _reconexiones = [];
+            _rutaCortador = [];
+            _rutaReconectador = [];
+            _pasoActual = 0;
+            _segCortador = 0;
+            _segReconectador = 0;
+            _offsetSegCortadorMetros = 0;
+            _offsetSegReconectadorMetros = 0;
+            _posCortadorActual = null;
+            _posReconectadorActual = null;
+            _mensaje = $"Datos de prueba limpiados ({res?.OrdenesEliminadas ?? 0} órdenes y {res?.AuditoriasEliminadas ?? 0} auditorías eliminadas).";
+            RegistrarEvento($"[LIMPIEZA] {_mensaje}");
+            await RedibujarMapaAsync(mantenerVista: false);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _ocupado = false;
+        }
+    }
+
+    private async Task RedibujarMapaAsync(bool mantenerVista = false)
+    {
+        await JS.InvokeVoidAsync("scrMaps.renderSimulacionEntorno", MapContainerId, new
+        {
+            centroLat = _latBase,
+            centroLon = _lonBase,
+            cortes = _cortes,
+            reconexiones = _reconexiones,
+            rutaCortador = _rutaCortador,
+            rutaReconectador = _rutaReconectador,
+            mantenerVista
+        });
+    }
+
+    private async Task ConectarSignalRAsync()
+    {
+        try
+        {
+            var apiBase = Http.BaseAddress ?? new Uri(Configuration["ApiBaseUrl"] ?? "http://localhost:8081/");
+            var hubUrl = new Uri(apiBase, "hubs/monitoreo");
+
+            _hubConnection = new HubConnectionBuilder()
+                .WithUrl(hubUrl, options =>
+                {
+                    options.AccessTokenProvider = async () => await AuthProvider.GetTokenAsync();
+                })
+                .WithAutomaticReconnect()
+                .Build();
+
+            _hubConnection.On<OperarioUbicacionEnVivoDto>("UbicacionActualizada", async payload =>
+            {
+                await JS.InvokeVoidAsync("scrMaps.upsertTrackingOperarios", MapContainerId, new[] { payload });
+                RegistrarEvento($"[GPS 2s] {payload.NombreCompleto} -> ({payload.Latitud:F5}, {payload.Longitud:F5})");
+                await InvokeAsync(StateHasChanged);
+            });
+
+            _hubConnection.On<TransicionarCorteResponse>("TransicionCorteAReconexion", async payload =>
+            {
+                await InvokeAsync(() => AplicarTransicionAsync(payload));
+                await InvokeAsync(StateHasChanged);
+            });
+
+            _hubConnection.On<GenerarEntornoSimulacionResponse>("EntornoSimulacionGenerado", async payload =>
+            {
+                await InvokeAsync(() => AplicarEntorno(payload));
+                await InvokeAsync(StateHasChanged);
+            });
+
+            _hubConnection.Reconnecting += async _ =>
+            {
+                _conectadoSignalR = false;
+                await InvokeAsync(StateHasChanged);
+            };
+            _hubConnection.Reconnected += async _ =>
+            {
+                _conectadoSignalR = true;
+                await InvokeAsync(StateHasChanged);
+            };
+            _hubConnection.Closed += async _ =>
+            {
+                _conectadoSignalR = false;
+                await InvokeAsync(StateHasChanged);
+            };
+
+            await _hubConnection.StartAsync();
+            _conectadoSignalR = true;
+        }
+        catch (Exception ex)
+        {
+            _conectadoSignalR = false;
+            _error = $"SignalR no disponible: {ex.Message}";
+        }
+    }
+
+    private void RegistrarEvento(string texto)
+    {
+        _eventos.Insert(0, $"{DateTime.Now:HH:mm:ss} {texto}");
+        if (_eventos.Count > 50)
+        {
+            _eventos.RemoveAt(_eventos.Count - 1);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _simulacionActiva = false;
+        _loopCts?.Cancel();
+        _loopCts?.Dispose();
+        if (_hubConnection is not null)
+        {
+            await _hubConnection.DisposeAsync();
+        }
+
+        try
+        {
+            await JS.InvokeVoidAsync("scrMaps.disposeMap", MapContainerId);
+        }
+        catch { }
+    }
+
+    private sealed record BrowserCoord(double Lat, double Lon);
+}

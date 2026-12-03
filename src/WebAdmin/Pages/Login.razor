@@ -1,0 +1,78 @@
+@page "/login"
+@attribute [AllowAnonymous]
+@inject AdminApiClient Api
+@inject JwtAuthStateProvider AuthProvider
+@inject NavigationManager Nav
+
+<PageTitle>Ingreso Administrativo</PageTitle>
+
+<div class="container mt-5" style="max-width: 420px;">
+    <div class="card shadow-sm">
+        <div class="card-header bg-dark text-white">
+            <h5 class="mb-0">SystemCorteReconex — Panel Web</h5>
+        </div>
+        <div class="card-body">
+            @if (!string.IsNullOrWhiteSpace(_error))
+            {
+                <div class="alert alert-danger py-2">@_error</div>
+            }
+
+            <form @onsubmit="LoginAsync" @onsubmit:preventDefault="true">
+                <div class="mb-3">
+                    <label class="form-label">Usuario</label>
+                    <input class="form-control" @bind="_username" @bind:event="oninput" placeholder="admin" required />
+                </div>
+
+                <div class="mb-3">
+                    <label class="form-label">Contraseña</label>
+                    <input type="password" class="form-control" @bind="_password" @bind:event="oninput" required />
+                </div>
+
+                <button type="submit" class="btn btn-primary w-100" disabled="@_loading">
+                    @(_loading ? "Validando..." : "Ingresar")
+                </button>
+            </form>
+        </div>
+    </div>
+</div>
+
+@code {
+    private string _username = string.Empty;
+    private string _password = string.Empty;
+    private string? _error;
+    private bool _loading;
+
+    private async Task LoginAsync()
+    {
+        _error = null;
+        _loading = true;
+
+        try
+        {
+            var res = await Api.LoginAsync(new LoginRequest(_username.Trim(), _password.Trim()));
+            if (res is null)
+            {
+                _error = "Credenciales inválidas o usuario inactivo.";
+                return;
+            }
+
+            if (!res.Roles.Contains(RolesSistema.Admin, StringComparer.OrdinalIgnoreCase) &&
+                !res.Roles.Contains(RolesSistema.Supervisor, StringComparer.OrdinalIgnoreCase))
+            {
+                _error = "Acceso restringido a perfiles Admin o Supervisor.";
+                return;
+            }
+
+            await AuthProvider.SetTokenAsync(res.AccessToken);
+            Nav.NavigateTo("/", replace: true);
+        }
+        catch (Exception ex)
+        {
+            _error = $"Error de conexión con Backend.Api: {ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+}

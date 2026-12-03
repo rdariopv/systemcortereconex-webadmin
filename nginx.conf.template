@@ -1,0 +1,21 @@
+server {
+    listen __PORT__;
+    server_name _;
+    root /usr/share/nginx/html;
+    index index.html;
+
+    include /etc/nginx/mime.types;
+    types {
+        application/wasm wasm;
+        application/octet-stream dll blat dat;
+    }
+
+    location = /appsettings.Production.json {
+        add_header Cache-Control "no-store, no-cache, must-revalidate";
+        try_files $uri =404;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

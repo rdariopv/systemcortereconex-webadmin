@@ -1,0 +1,152 @@
+﻿@page "/"
+@attribute [Authorize(Roles = "Admin,Supervisor")]
+@inject AdminApiClient Api
+
+<PageTitle>Dashboard Operativo</PageTitle>
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h3 class="mb-0">Dashboard Operativo</h3>
+    <div class="d-flex gap-2">
+        <button class="btn btn-outline-primary btn-sm" @onclick="CargarResumenAsync" disabled="@_loading">
+            Actualizar KPIs
+        </button>
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_mensaje))
+{
+    <div class="alert alert-info py-2">@_mensaje</div>
+}
+
+@if (_resumen is not null)
+{
+    <div class="row g-3 mb-4">
+        <div class="col-md-3">
+            <div class="card border-0 shadow-sm bg-light">
+                <div class="card-body">
+                    <div class="text-muted small">Total Órdenes</div>
+                    <div class="fs-3 fw-bold">@_resumen.TotalOrdenes</div>
+                    <div class="small text-muted">Cortes: @_resumen.TotalCortes | Reconexiones: @_resumen.TotalReconexiones</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="card border-0 shadow-sm bg-light">
+                <div class="card-body">
+                    <div class="text-muted small">Pendientes / Asignadas</div>
+                    <div class="fs-3 fw-bold text-warning">@(_resumen.Pendientes + _resumen.Asignadas)</div>
+                    <div class="small text-muted">Pend: @_resumen.Pendientes | Asig: @_resumen.Asignadas | Ruta: @_resumen.EnRuta</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="card border-0 shadow-sm bg-light">
+                <div class="card-body">
+                    <div class="text-muted small">Ejecutadas</div>
+                    <div class="fs-3 fw-bold text-success">@_resumen.Ejecutadas</div>
+                    <div class="small text-muted">Modo Offline: @_resumen.ValidacionesOffline</div>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="card border-0 shadow-sm bg-light">
+                <div class="card-body">
+                    <div class="text-muted small">Cortes Evitados por Pago</div>
+                    <div class="fs-3 fw-bold text-danger">@_resumen.CanceladasPorPago</div>
+                    <div class="small text-muted">Personal activo: @_resumen.OperariosActivos</div>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+<div class="card shadow-sm">
+    <div class="card-header fw-semibold">Ingesta Manual desde Web Service SOAP (`W2Corte_ReporteParaCortesSIG`)</div>
+    <div class="card-body">
+        <div class="row g-3 align-items-end">
+            <div class="col-md-3">
+                <label class="form-label">Ruta (`liNrut`, opcional)</label>
+                <input type="number" class="form-control" @bind="_codigoRuta" placeholder="Parámetro global" />
+            </div>
+            <div class="col-md-3">
+                <label class="form-label">Socio (`liNcnt`, opcional)</label>
+                <input type="number" class="form-control" @bind="_codigoSocio" placeholder="0 = todos" />
+            </div>
+            <div class="col-md-3">
+                <label class="form-label">Periodo (`liCper`, opcional)</label>
+                <input type="number" class="form-control" @bind="_periodo" placeholder="Parámetro global" />
+            </div>
+            <div class="col-md-3">
+                <button class="btn btn-primary w-100" @onclick="EjecutarIngestaAsync" disabled="@_ingiriendo">
+                    @(_ingiriendo ? "Ingiriendo y Snapping..." : "Sincronizar Cortes + Itinero")
+                </button>
+            </div>
+        </div>
+
+        @if (_ingestaResult is not null)
+        {
+            <div class="alert alert-success mt-3 mb-0">
+                <strong>@_ingestaResult.WebMethodInvocado:</strong>
+                Recibidos: @_ingestaResult.TotalRecibidosWs |
+                Válidos: @_ingestaResult.ValidosGeograficamente |
+                Insertados: @_ingestaResult.Insertados |
+                Actualizados: @_ingestaResult.Actualizados |
+                Itinero Snap: @_ingestaResult.SnappedExitosos
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    private ResumenOperativoDto? _resumen;
+    private IngestaCortesResponse? _ingestaResult;
+    private int? _codigoRuta;
+    private int? _codigoSocio;
+    private int? _periodo;
+    private bool _loading;
+    private bool _ingiriendo;
+    private string? _mensaje;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await CargarResumenAsync();
+    }
+
+    private async Task CargarResumenAsync()
+    {
+        _loading = true;
+        _mensaje = null;
+        try
+        {
+            _resumen = await Api.ObtenerResumenAsync();
+        }
+        catch (Exception ex)
+        {
+            _mensaje = ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task EjecutarIngestaAsync()
+    {
+        _ingiriendo = true;
+        _mensaje = null;
+        try
+        {
+            _ingestaResult = await Api.EjecutarIngestaCortesAsync(
+                new IngestaCortesRequest(_codigoRuta, _codigoSocio, _periodo, EjecutarSnapToRoad: true));
+            await CargarResumenAsync();
+        }
+        catch (Exception ex)
+        {
+            _mensaje = $"Error en ingesta SOAP: {ex.Message}";
+        }
+        finally
+        {
+            _ingiriendo = false;
+        }
+    }
+}

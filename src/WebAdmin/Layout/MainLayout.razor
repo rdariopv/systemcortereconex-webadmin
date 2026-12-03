@@ -1,0 +1,42 @@
+﻿@inherits LayoutComponentBase
+@inject JwtAuthStateProvider AuthProvider
+@inject NavigationManager Nav
+
+<div class="page">
+    <AuthorizeView>
+        <Authorized>
+            <div class="sidebar">
+                <NavMenu />
+            </div>
+
+            <main>
+                <div class="top-row px-4 d-flex justify-content-between align-items-center">
+                    <span class="text-muted small">Sistema Integral de Gestión — Cortes y Reconexiones</span>
+                    <div class="d-flex align-items-center gap-3">
+                        <span class="badge bg-primary">@context.User.Identity?.Name</span>
+                        <button class="btn btn-sm btn-outline-danger" @onclick="CerrarSesionAsync">Salir</button>
+                    </div>
+                </div>
+
+                <article class="content px-4 py-3">
+                    @Body
+                </article>
+            </main>
+        </Authorized>
+        <NotAuthorized>
+            <main class="w-100">
+                <article class="content px-4 py-4">
+                    @Body
+                </article>
+            </main>
+        </NotAuthorized>
+    </AuthorizeView>
+</div>
+
+@code {
+    private async Task CerrarSesionAsync()
+    {
+        await AuthProvider.LogoutAsync();
+        Nav.NavigateTo("/login", replace: true);
+    }
+}

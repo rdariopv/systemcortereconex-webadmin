@@ -1,0 +1,344 @@
+@page "/mapa-zonificacion"
+@attribute [Authorize(Roles = "Admin,Supervisor")]
+@implements IAsyncDisposable
+@inject AdminApiClient Api
+@inject IJSRuntime JS
+
+<PageTitle>Mapa OSM y Zonificación</PageTitle>
+
+<div class="d-flex justify-content-between align-items-center mb-2">
+    <div>
+        <h3 class="mb-0">Mapa OpenStreetMap &amp; Zonificación GeoJSON</h3>
+        <small class="text-muted">
+            <span class="badge bg-danger me-1">Rojo: Corte</span>
+            <span class="badge bg-primary me-1">Azul: Reconexión</span>
+            <span class="badge bg-success me-1">Verde: Ejecutada</span>
+            <span class="badge bg-secondary">Gris: Cancelado por Pago</span>
+        </small>
+    </div>
+    <span class="badge bg-dark fs-6">Puntos cargados: @_pins.Count</span>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_mensaje))
+{
+    <div class="alert alert-info py-2 mb-2">@_mensaje</div>
+}
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <div class="alert alert-danger py-2 mb-2">@_error</div>
+}
+
+<div class="row g-3">
+    <div class="col-lg-9">
+        <div class="card shadow-sm">
+            <div class="card-body p-2">
+                <div class="row g-2 mb-2">
+                    <div class="col-md-2">
+                        <input type="number" class="form-control form-control-sm" @bind="_filtroPeriodo" placeholder="Periodo" />
+                    </div>
+                    <div class="col-md-3">
+                        <select class="form-select form-select-sm" @bind="_filtroTipo">
+                            <option value="">Todos los tipos</option>
+                            <option value="1">Solo Cortes (Rojo)</option>
+                            <option value="2">Solo Reconexiones (Azul)</option>
+                        </select>
+                    </div>
+                    <div class="col-md-3">
+                        <select class="form-select form-select-sm" @bind="_filtroEstado">
+                            <option value="">Todos los estados</option>
+                            <option value="1">Pendiente</option>
+                            <option value="2">Asignada</option>
+                            <option value="4">Ejecutada</option>
+                            <option value="5">CanceladoPorPago</option>
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <button class="btn btn-primary btn-sm w-100" @onclick="CargarDatosMapaAsync" disabled="@_cargando">
+                            @(_cargando ? "Cargando..." : "Aplicar Filtros")
+                        </button>
+                    </div>
+                </div>
+                <div id="@MapContainerId" style="height: 620px; width: 100%; border-radius: 6px;"></div>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-3">
+        <div class="card shadow-sm mb-3">
+            <div class="card-header fw-semibold">Nueva Zona Dibujada</div>
+            <div class="card-body">
+                @if (string.IsNullOrWhiteSpace(_nuevoPoligonoGeoJson))
+                {
+                    <p class="small text-muted mb-0">
+                        Usa la herramienta de polígono en el mapa (barra izquierda) para dibujar una zona.
+                    </p>
+                }
+                else
+                {
+                    <div class="mb-2">
+                        <label class="form-label small">Nombre de Zona</label>
+                        <input class="form-control form-control-sm" @bind="_nuevoNombre" placeholder="Ej. Zona Norte" />
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label small">Operario Asignado</label>
+                        <select class="form-select form-select-sm" @bind="_nuevoOperarioId">
+                            <option value="">Sin asignar</option>
+                            @foreach (var op in _operarios)
+                            {
+                                <option value="@op.PersonaId">@op.Nombres @op.Apellidos (@string.Join("/", op.Roles))</option>
+                            }
+                        </select>
+                    </div>
+                    <button class="btn btn-success btn-sm w-100" @onclick="GuardarNuevaZonaAsync">
+                        Guardar Zona (`GEOGRAPHY`)
+                    </button>
+                }
+            </div>
+        </div>
+
+        <div class="card shadow-sm">
+            <div class="card-header fw-semibold">Zonas Guardadas (@_zonas.Count)</div>
+            <div class="list-group list-group-flush" style="max-height: 360px; overflow-y: auto;">
+                @foreach (var z in _zonas)
+                {
+                    <div class="list-group-item @(z.ZonaId == _zonaSeleccionada?.ZonaId ? "active" : "")">
+                        <div class="d-flex justify-content-between align-items-center">
+                            <strong class="small" style="cursor:pointer;" @onclick="() => _zonaSeleccionada = z">@z.Nombre</strong>
+                            <span class="badge bg-dark">@z.CantidadOrdenesAsignadas órd.</span>
+                        </div>
+                        <div class="small @(z.ZonaId == _zonaSeleccionada?.ZonaId ? "text-white-50" : "text-muted")">
+                            Operario: @(z.PersonaAsignadaNombre ?? "Sin asignar")
+                        </div>
+                        <div class="d-flex gap-1 mt-2">
+                            <button class="btn btn-outline-primary btn-sm flex-fill @(z.ZonaId == _zonaSeleccionada?.ZonaId ? "btn-light" : "")"
+                                    @onclick="() => AsignarOrdenesAsync(z)">
+                                Asignar (`STIntersects`)
+                            </button>
+                            <button class="btn btn-outline-secondary btn-sm @(z.ZonaId == _zonaSeleccionada?.ZonaId ? "btn-light" : "")"
+                                    @onclick="() => CalcularRutaItineroAsync(z)">
+                                Ruta Itinero
+                            </button>
+                            <button class="btn btn-outline-danger btn-sm" @onclick="() => EliminarZonaAsync(z.ZonaId)">
+                                X
+                            </button>
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    private const string MapContainerId = "osmZonificacionMap";
+    private DotNetObjectReference<MapaZonificacion>? _dotNetRef;
+
+    private IReadOnlyList<OrdenMapaPinDto> _pins = [];
+    private IReadOnlyList<ZonaDto> _zonas = [];
+    private IReadOnlyList<OperarioListItemDto> _operarios = [];
+    private ZonaDto? _zonaSeleccionada;
+
+    private int? _filtroPeriodo;
+    private string? _filtroTipo;
+    private string? _filtroEstado;
+
+    private string? _nuevoPoligonoGeoJson;
+    private string _nuevoNombre = string.Empty;
+    private int? _nuevoOperarioId;
+
+    private bool _cargando;
+    private string? _mensaje;
+    private string? _error;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _dotNetRef = DotNetObjectReference.Create(this);
+            await JS.InvokeVoidAsync("scrMaps.initZonificacionMap", MapContainerId, _dotNetRef, -17.7833, -63.1821, 6);
+            await CargarDatosInicialesAsync();
+            StateHasChanged();
+        }
+    }
+
+    private async Task CargarDatosInicialesAsync()
+    {
+        try
+        {
+            _operarios = await Api.ListarOperariosAsync(soloActivos: true);
+            await CargarDatosMapaAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task CargarDatosMapaAsync()
+    {
+        _cargando = true;
+        _error = null;
+        try
+        {
+            TipoOrden? tipo = byte.TryParse(_filtroTipo, out var t) ? (TipoOrden)t : null;
+            EstadoOrden? estado = byte.TryParse(_filtroEstado, out var e) ? (EstadoOrden)e : null;
+
+            _pins = await Api.ObtenerOrdenesMapaAsync(_filtroPeriodo, tipo, estado);
+            _zonas = await Api.ListarZonasAsync();
+
+            await JS.InvokeVoidAsync("scrMaps.renderOrdenesCluster", MapContainerId, _pins);
+            await JS.InvokeVoidAsync("scrMaps.renderZonas", MapContainerId, _zonas);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _cargando = false;
+        }
+    }
+
+    [JSInvokable]
+    public Task OnPolygonCreatedAsync(string geoJson)
+    {
+        _nuevoPoligonoGeoJson = geoJson;
+        _mensaje = "Polígono capturado en GeoJSON. Ingresa nombre y guarda la zona.";
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    [JSInvokable]
+    public async Task OnPolygonEditedAsync(int zonaId, string geoJson)
+    {
+        var zona = _zonas.FirstOrDefault(z => z.ZonaId == zonaId);
+        if (zona is null) return;
+
+        try
+        {
+            await Api.ActualizarZonaAsync(zonaId, new GuardarZonaRequest(
+                zona.CodigoRutaWs,
+                zona.Nombre,
+                zona.Descripcion,
+                geoJson,
+                zona.PersonaAsignadaId,
+                zona.Activa));
+            _mensaje = $"Polígono de '{zona.Nombre}' actualizado en SQL Server.";
+            await CargarDatosMapaAsync();
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+            StateHasChanged();
+        }
+    }
+
+    [JSInvokable]
+    public async Task OnPolygonRemovedAsync(int zonaId)
+    {
+        await EliminarZonaAsync(zonaId);
+    }
+
+    [JSInvokable]
+    public Task OnZoneSelectedAsync(int zonaId)
+    {
+        _zonaSeleccionada = _zonas.FirstOrDefault(z => z.ZonaId == zonaId);
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    private async Task GuardarNuevaZonaAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_nuevoPoligonoGeoJson) || string.IsNullOrWhiteSpace(_nuevoNombre))
+        {
+            _error = "Dibuja un polígono e indica el nombre de la zona.";
+            return;
+        }
+
+        _error = null;
+        try
+        {
+            var creada = await Api.CrearZonaAsync(new GuardarZonaRequest(
+                null,
+                _nuevoNombre,
+                null,
+                _nuevoPoligonoGeoJson,
+                _nuevoOperarioId));
+
+            _nuevoPoligonoGeoJson = null;
+            _nuevoNombre = string.Empty;
+            _mensaje = $"Zona '{creada?.Nombre}' guardada como GEOGRAPHY en SQL Server.";
+            await CargarDatosMapaAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task AsignarOrdenesAsync(ZonaDto zona)
+    {
+        _error = null;
+        try
+        {
+            var res = await Api.AsignarOrdenesZonaAsync(zona.ZonaId, zona.PersonaAsignadaId);
+            if (res is not null)
+            {
+                _mensaje = $"Zona '{zona.Nombre}': {res.OrdenesDentroPoligono} dentro del polígono, {res.OrdenesAsignadas} asignadas ({res.PerfilAplicado}).";
+                await CargarDatosMapaAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task CalcularRutaItineroAsync(ZonaDto zona)
+    {
+        _error = null;
+        try
+        {
+            var ruta = await Api.CalcularRutaItineroZonaAsync(zona.ZonaId);
+            if (ruta is not null)
+            {
+                await JS.InvokeVoidAsync("scrMaps.drawItineroRoute", MapContainerId, ruta.Coordenadas);
+                _mensaje = $"Ruta Itinero para '{zona.Nombre}': {ruta.CantidadPuntos} puntos, {ruta.DistanciaTotalMetros / 1000.0:F2} km (~{ruta.TiempoEstimadoSegundos / 60.0:F1} min).";
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task EliminarZonaAsync(int zonaId)
+    {
+        try
+        {
+            await Api.EliminarZonaAsync(zonaId);
+            _mensaje = "Zona eliminada.";
+            await CargarDatosMapaAsync();
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("scrMaps.disposeMap", MapContainerId);
+        }
+        catch
+        {
+            // Ignorar al desmontar
+        }
+
+        _dotNetRef?.Dispose();
+    }
+}

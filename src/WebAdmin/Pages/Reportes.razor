@@ -1,0 +1,206 @@
+@page "/reportes"
+@attribute [Authorize(Roles = "Admin,Supervisor")]
+@using System.Text
+@inject AdminApiClient Api
+@inject IJSRuntime JS
+
+<PageTitle>Reportes Operativos</PageTitle>
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h3 class="mb-0">Reportes Operativos</h3>
+    <div class="d-flex gap-2">
+        <input type="number" class="form-control form-control-sm" style="width: 140px;" @bind="_periodo" placeholder="Periodo" />
+        <button class="btn btn-primary btn-sm" @onclick="CargarReportesAsync">Consultar</button>
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <div class="alert alert-danger py-2">@_error</div>
+}
+
+<ul class="nav nav-tabs mb-3">
+    <li class="nav-item">
+        <button class="nav-link @(_tab == "tiempos" ? "active" : "")" @onclick='() => _tab = "tiempos"'>
+            Tiempos de Atención (@_tiempos.Count)
+        </button>
+    </li>
+    <li class="nav-item">
+        <button class="nav-link @(_tab == "rutas" ? "active" : "")" @onclick='() => _tab = "rutas"'>
+            Rutas Calculadas Itinero (@_rutas.Count)
+        </button>
+    </li>
+    <li class="nav-item">
+        <button class="nav-link @(_tab == "evitados" ? "active" : "")" @onclick='() => _tab = "evitados"'>
+            Cortes Evitados por Pagos (@_cortesEvitados.Count)
+        </button>
+    </li>
+</ul>
+
+@if (_tab == "tiempos")
+{
+    <div class="card shadow-sm">
+        <div class="card-header d-flex justify-content-between align-items-center">
+            <span>Productividad y Tiempos de Atención</span>
+            <button class="btn btn-sm btn-outline-success" @onclick="ExportarTiemposCsvAsync">Exportar CSV</button>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-sm table-hover mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th>Operario</th>
+                        <th>Zona</th>
+                        <th>Ejecutadas</th>
+                        <th>Promedio (min)</th>
+                        <th>Mínimo (min)</th>
+                        <th>Máximo (min)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var t in _tiempos)
+                    {
+                        <tr>
+                            <td>@t.OperarioNombre</td>
+                            <td>@t.ZonaNombre</td>
+                            <td>@t.OrdenesEjecutadas</td>
+                            <td>@t.PromedioMinutosAtencion.ToString("F1")</td>
+                            <td>@t.MinimoMinutos.ToString("F1")</td>
+                            <td>@t.MaximoMinutos.ToString("F1")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+}
+else if (_tab == "rutas")
+{
+    <div class="card shadow-sm">
+        <div class="card-header d-flex justify-content-between align-items-center">
+            <span>Rutas Base Calculadas con Itinero</span>
+            <button class="btn btn-sm btn-outline-success" @onclick="ExportarRutasCsvAsync">Exportar CSV</button>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-sm table-hover mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th>ID</th>
+                        <th>Zona</th>
+                        <th>Operario</th>
+                        <th>Puntos</th>
+                        <th>Distancia (km)</th>
+                        <th>Tiempo Est. (min)</th>
+                        <th>Fecha Cálculo</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var r in _rutas)
+                    {
+                        <tr>
+                            <td>@r.RutaCalculadaId</td>
+                            <td>@r.ZonaNombre</td>
+                            <td>@r.OperarioNombre</td>
+                            <td>@r.CantidadPuntos</td>
+                            <td>@r.DistanciaKm.ToString("F2")</td>
+                            <td>@r.TiempoEstimadoMinutos.ToString("F1")</td>
+                            <td>@r.FechaCalculoUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+}
+else
+{
+    <div class="card shadow-sm">
+        <div class="card-header d-flex justify-content-between align-items-center">
+            <span>Cortes Evitados por Pago Acreditado (Just-In-Time / Delta Sync)</span>
+            <button class="btn btn-sm btn-outline-success" @onclick="ExportarEvitadosCsvAsync">Exportar CSV</button>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-sm table-hover mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th>Orden WS</th>
+                        <th>Socio</th>
+                        <th>Cliente</th>
+                        <th>Deuda Ref.</th>
+                        <th>WebMethod</th>
+                        <th>Detección</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var c in _cortesEvitados)
+                    {
+                        <tr>
+                            <td>@c.NumeroOrdenWs</td>
+                            <td>@c.CodigoSocio</td>
+                            <td>@c.ClienteNombre</td>
+                            <td>@c.DeudaReferencial.ToString("F2")</td>
+                            <td><code>@c.WebMethodInvocado</code></td>
+                            <td>@c.FechaDeteccionUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+}
+
+@code {
+    private string _tab = "tiempos";
+    private int? _periodo;
+    private string? _error;
+
+    private IReadOnlyList<TiempoAtencionItemDto> _tiempos = [];
+    private IReadOnlyList<RutaItineroReporteDto> _rutas = [];
+    private IReadOnlyList<CorteEvitadoItemDto> _cortesEvitados = [];
+
+    protected override async Task OnInitializedAsync() => await CargarReportesAsync();
+
+    private async Task CargarReportesAsync()
+    {
+        _error = null;
+        try
+        {
+            _tiempos = await Api.ObtenerTiemposAtencionAsync(_periodo);
+            _rutas = await Api.ObtenerRutasItineroAsync();
+            _cortesEvitados = await Api.ObtenerCortesEvitadosAsync(_periodo);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task ExportarTiemposCsvAsync()
+    {
+        var sb = new StringBuilder("Operario,Zona,Ejecutadas,PromedioMin,MinimoMin,MaximoMin\n");
+        foreach (var t in _tiempos)
+        {
+            sb.AppendLine($"\"{t.OperarioNombre}\",\"{t.ZonaNombre}\",{t.OrdenesEjecutadas},{t.PromedioMinutosAtencion:F1},{t.MinimoMinutos:F1},{t.MaximoMinutos:F1}");
+        }
+        await JS.InvokeVoidAsync("scrMaps.downloadCsv", "tiempos_atencion.csv", sb.ToString());
+    }
+
+    private async Task ExportarRutasCsvAsync()
+    {
+        var sb = new StringBuilder("RutaId,Zona,Operario,Puntos,DistanciaKm,TiempoMin,FechaUtc\n");
+        foreach (var r in _rutas)
+        {
+            sb.AppendLine($"{r.RutaCalculadaId},\"{r.ZonaNombre}\",\"{r.OperarioNombre}\",{r.CantidadPuntos},{r.DistanciaKm:F2},{r.TiempoEstimadoMinutos:F1},{r.FechaCalculoUtc:O}");
+        }
+        await JS.InvokeVoidAsync("scrMaps.downloadCsv", "rutas_itinero.csv", sb.ToString());
+    }
+
+    private async Task ExportarEvitadosCsvAsync()
+    {
+        var sb = new StringBuilder("OrdenWs,CodigoSocio,Cliente,DeudaRef,WebMethod,FechaUtc\n");
+        foreach (var c in _cortesEvitados)
+        {
+            sb.AppendLine($"{c.NumeroOrdenWs},{c.CodigoSocio},\"{c.ClienteNombre}\",{c.DeudaReferencial:F2},\"{c.WebMethodInvocado}\",{c.FechaDeteccionUtc:O}");
+        }
+        await JS.InvokeVoidAsync("scrMaps.downloadCsv", "cortes_evitados.csv", sb.ToString());
+    }
+}
